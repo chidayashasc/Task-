@@ -7,15 +7,18 @@ import {
   RefreshCw,
   Search,
   Table as TableIcon,
+  WifiOff,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CaptureBar } from "./components/CaptureBar";
 import { HeaderModal } from "./components/HeaderModal";
 import { HeaderSetupPanel } from "./components/HeaderSetupPanel";
+import { PWAInstallButton } from "./components/PWAInstallButton";
 import { Sidebar } from "./components/Sidebar";
 import { WorkLedgerView } from "./components/WorkLedgerView";
 import { DEFAULT_WORK_HEADERS, SAMPLE_WORK_BATCH } from "./data/defaults";
+import { useOnlineStatus } from "./hooks/usePWAInstall";
 import type {
   ClassifyResponse,
   FilterScope,
@@ -93,6 +96,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [headerModalOpen, setHeaderModalOpen] = useState(false);
   const [editingHeader, setEditingHeader] = useState<WorkHeader | null>(null);
+  const isOnline = useOnlineStatus();
 
   const captureInputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -609,6 +613,20 @@ export default function App() {
         </header>
 
         <main className="flex-1 w-full max-w-[1140px] mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-5">
+          {!isOnline && (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-800"
+            >
+              <WifiOff className="w-4 h-4 shrink-0" />
+              <span>Offline mode — your saved headers and tasks remain available locally.</span>
+            </div>
+          )}
+
+          <div className="lg:hidden">
+            <PWAInstallButton />
+          </div>
+
           <HeaderSetupPanel
             headers={headers}
             items={items}

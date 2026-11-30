@@ -7,6 +7,7 @@ import {
   X,
 } from "lucide-react";
 import type { FilterScope, WorkHeader, WorkItem } from "../types";
+import { PWAInstallButton } from "./PWAInstallButton";
 
 interface SidebarProps {
   headers: WorkHeader[];
@@ -163,7 +164,8 @@ export function Sidebar({
         </div>
       </div>
 
-      <div className="p-3 border-t border-slate-200">
+      <div className="p-3 border-t border-slate-200 space-y-2">
+        <PWAInstallButton />
         <button
           type="button"
           onClick={onOpenNewHeader}
