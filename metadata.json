@@ -1,0 +1,6 @@
+{
+  "name": "WorkLedger",
+  "description": "Enter pending work and automatically classify tasks into structured work headers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
