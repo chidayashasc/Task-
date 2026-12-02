@@ -53,6 +53,25 @@ function getGenAIClient(): GoogleGenAI {
   });
 }
 
+function parseUpstreamMessage(rawMessage: string): string {
+  const trimmed = rawMessage.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        error?: { message?: string };
+        message?: string;
+      };
+      const inner = parsed?.error?.message || parsed?.message;
+      if (typeof inner === "string" && inner.trim()) {
+        return inner.trim();
+      }
+    } catch {
+      // Keep original message if not valid JSON
+    }
+  }
+  return trimmed;
+}
+
 function extractApiError(error: unknown): { status: number; message: string } {
   const errObj = error as {
     statusCode?: number;
@@ -60,6 +79,7 @@ function extractApiError(error: unknown): { status: number; message: string } {
     message?: string;
   };
   const rawMessage = errObj?.message || "Unexpected classification error.";
+  const cleanMessage = parseUpstreamMessage(rawMessage);
   const status = errObj?.statusCode || errObj?.status || 500;
 
   if (
@@ -71,7 +91,7 @@ function extractApiError(error: unknown): { status: number; message: string } {
     return {
       status: status === 403 ? 403 : 400,
       message:
-        "Gemini API authentication failed. Please verify GEMINI_API_KEY in Settings > Secrets.",
+        "Gemini API authentication failed. Please verify GEMINI_API_KEY in your environment settings.",
     };
   }
 
@@ -79,32 +99,64 @@ function extractApiError(error: unknown): { status: number; message: string } {
     return {
       status: 429,
       message:
-        "Rate limit reached on the Gemini API. Please wait a moment and try again.",
+        "Gemini API rate limit reached. Please wait a few seconds and try again.",
+    };
+  }
+
+  if (status === 503 || rawMessage.includes("UNAVAILABLE")) {
+    return {
+      status: 503,
+      message:
+        "Gemini is experiencing a brief traffic spike right now. Please tap Retry in a few seconds.",
     };
   }
 
   return {
     status: status >= 400 && status < 600 ? status : 500,
-    message: rawMessage,
+    message: cleanMessage,
   };
 }
 
-async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
+function isTransientError(error: unknown): boolean {
+  const errObj = error as {
+    status?: number;
+    statusCode?: number;
+    message?: string;
+  };
+  const code = errObj?.status || errObj?.statusCode || 500;
+  const msg = errObj?.message || "";
+  return (
+    code === 429 ||
+    code === 500 ||
+    code === 503 ||
+    msg.includes("UNAVAILABLE") ||
+    msg.includes("high demand")
+  );
+}
+
+async function withModelFallback<T>(
+  runForModel: (model: string, thinkingLevel: ThinkingLevel) => Promise<T>
+): Promise<T> {
+  const candidates: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
+    { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL },
+    { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW },
+  ];
+
   let lastError: unknown;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    try {
-      return await fn();
-    } catch (error) {
-      lastError = error;
-      const errObj = error as { status?: number; statusCode?: number };
-      const code = errObj?.status || errObj?.statusCode || 500;
-      const isTransient = code === 429 || code === 500 || code === 503;
-      if (!isTransient || attempt === retries) {
-        throw error;
+  for (let mIdx = 0; mIdx < candidates.length; mIdx++) {
+    const candidate = candidates[mIdx];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await runForModel(candidate.model, candidate.thinkingLevel);
+      } catch (error) {
+        lastError = error;
+        if (!isTransientError(error)) {
+          throw error;
+        }
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+        }
       }
-      await new Promise((resolve) =>
-        setTimeout(resolve, 350 * Math.pow(2, attempt))
-      );
     }
   }
   throw lastError;
@@ -180,13 +232,13 @@ Pending work entered by user:
 ${rawInput}
 """`;
 
-    const response = await withRetry(() =>
+    const response = await withModelFallback((model, thinkingLevel) =>
       ai.models.generateContent({
-        model: "gemini-3.1-flash-lite",
+        model,
         contents: prompt,
         config: {
           systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          thinkingConfig: { thinkingLevel },
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -362,9 +414,9 @@ app.post("/api/reclassify", async (req: Request, res: Response) => {
       )
       .join("\n");
 
-    const response = await withRetry(() =>
+    const response = await withModelFallback((model, thinkingLevel) =>
       ai.models.generateContent({
-        model: "gemini-3.1-flash-lite",
+        model,
         contents: `Work Headers:\n${headerContext}\n\nPending Work Items:\n${itemsContext}`,
         config: {
           systemInstruction: `Reclassify each pending work item ID to the best fitting Work Header.
@@ -373,7 +425,7 @@ ${
     ? "Use existing headers whenever possible; only propose a new concise 2-3 word Title Case header when an item clearly does not fit any existing header."
     : "Assign every item strictly to one of the existing Work Headers verbatim (isNewHeader: false)."
 }`,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          thinkingConfig: { thinkingLevel },
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
